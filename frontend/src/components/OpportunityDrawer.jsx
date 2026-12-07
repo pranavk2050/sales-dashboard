@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
-import { createOpportunity, markOpportunityLost, markProposalSubmitted, updateOpportunity } from '../lib/api'
-import { formatCr } from '../lib/format'
+import { createOpportunity, markOpportunityOutcome, markProposalSubmitted, renameOpportunity, updateOpportunity } from '../lib/api'
+
+const OUTCOME_LABELS = { lost: 'Lost', abandoned: 'Abandoned', won: 'Won' }
+import { expectedLabel, formatCr, formatDate, FY_OPTIONS, QUARTER_OPTIONS } from '../lib/format'
 import HistoryTimeline from './HistoryTimeline'
 import OppLeadId from './OppLeadId'
+import QuoteBadge from './QuoteBadge'
 import TimelineBadge from './TimelineBadge'
 
 function Field({ label, children }) {
@@ -23,6 +26,20 @@ function Input({ label, ...props }) {
   )
 }
 
+function Select({ label, options, value, onChange }) {
+  return (
+    <div>
+      <div className="text-xs text-gray-500 uppercase tracking-wide mb-1">{label}</div>
+      <select value={value} onChange={onChange} className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm bg-white">
+        <option value="">—</option>
+        {options.map((opt) => (
+          <option key={opt} value={opt}>{opt}</option>
+        ))}
+      </select>
+    </div>
+  )
+}
+
 function toDraft(o) {
   return {
     opp_lead_no: o?.opp_lead_no ?? '',
@@ -32,11 +49,13 @@ function toDraft(o) {
     opportunity_multiplier: o?.opportunity_multiplier ?? '',
     progress: o?.progress ?? '',
     expected_quarter: o?.expected_quarter ?? '',
+    expected_fy: o?.expected_fy ?? '',
     present_status: o?.present_status ?? '',
     timeline: o?.timeline ?? '',
     delivery_team: o?.delivery_team ?? '',
     sales_team: o?.sales_team ?? '',
     proposal_submitted_date: o?.proposal_submitted_date ?? '',
+    quote_due_date: o?.quote_due_date ?? '',
   }
 }
 
@@ -48,34 +67,40 @@ function draftToPayload(draft) {
     opportunity_multiplier: draft.opportunity_multiplier || null,
     progress: draft.progress === '' ? null : Number(draft.progress),
     expected_quarter: draft.expected_quarter || null,
+    expected_fy: draft.expected_fy || null,
     present_status: draft.present_status || null,
     timeline: draft.timeline || null,
     delivery_team: draft.delivery_team || null,
     sales_team: draft.sales_team || null,
     proposal_submitted_date: draft.proposal_submitted_date || null,
+    quote_due_date: draft.quote_due_date || null,
   }
 }
 
-export default function OpportunityDrawer({ opportunity, creating, onClose, onSaved }) {
+export default function OpportunityDrawer({ opportunity, creating, initialEditing, onClose, onSaved }) {
   const isOpen = creating || !!opportunity
   const [current, setCurrent] = useState(creating ? null : opportunity)
-  const [isEditing, setIsEditing] = useState(!!creating)
+  const [isEditing, setIsEditing] = useState(!!creating || !!initialEditing)
   const [draft, setDraft] = useState(toDraft(creating ? null : opportunity))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
-  const [markingLost, setMarkingLost] = useState(false)
-  const [lostReason, setLostReason] = useState('')
+  const [markingOutcome, setMarkingOutcome] = useState(null) // 'lost' | 'abandoned' | 'won' | null
+  const [outcomeReason, setOutcomeReason] = useState('')
   const [markingProposalSubmitted, setMarkingProposalSubmitted] = useState(false)
+  const [createStatus, setCreateStatus] = useState('')       // '' = live; else terminal outcome
+  const [createReason, setCreateReason] = useState('')
 
   useEffect(() => {
     setCurrent(creating ? null : opportunity)
     setDraft(toDraft(creating ? null : opportunity))
-    setIsEditing(!!creating)
-    setMarkingLost(false)
-    setLostReason('')
+    setIsEditing(!!creating || !!initialEditing)
+    setMarkingOutcome(null)
+    setOutcomeReason('')
     setMarkingProposalSubmitted(false)
+    setCreateStatus('')
+    setCreateReason('')
     setError(null)
-  }, [opportunity, creating])
+  }, [opportunity, creating, initialEditing])
 
   if (!isOpen) return null
 
@@ -89,11 +114,20 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
         await createOpportunity({
           opp_lead_no: draft.opp_lead_no || undefined,
           ...draftToPayload(draft),
+          outcome: createStatus || undefined,
+          outcome_reason: createStatus ? (createReason || undefined) : undefined,
         })
         onSaved()
         onClose()
       } else {
-        const updated = await updateOpportunity(current.opp_lead_no, draftToPayload(draft))
+        // If the Opp/Lead No. was changed, rename (cascades the key) before patching other fields.
+        let targetId = current.opp_lead_no
+        const newId = draft.opp_lead_no.trim()
+        if (newId && newId !== current.opp_lead_no) {
+          await renameOpportunity(current.opp_lead_no, newId)
+          targetId = newId
+        }
+        const updated = await updateOpportunity(targetId, draftToPayload(draft))
         setCurrent(updated)
         setDraft(toDraft(updated))
         setIsEditing(false)
@@ -106,12 +140,11 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
     }
   }
 
-  const handleMarkLost = async () => {
-    if (!lostReason.trim()) return
+  const handleMarkOutcome = async () => {
     setSaving(true)
     setError(null)
     try {
-      await markOpportunityLost(current.opp_lead_no, { lost_reason: lostReason })
+      await markOpportunityOutcome(current.opp_lead_no, { outcome: markingOutcome, reason: outcomeReason })
       onSaved()
       onClose()
     } catch (e) {
@@ -168,15 +201,30 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
 
         {isEditing ? (
           <div className="space-y-4">
-            {creating && <Input label="Opp/Lead No. (optional)" value={draft.opp_lead_no} onChange={setField('opp_lead_no')} placeholder="Leave blank to auto-assign" />}
+            <Input
+              label={creating ? 'Opp/Lead No. (optional)' : 'Opp/Lead No.'}
+              value={draft.opp_lead_no}
+              onChange={setField('opp_lead_no')}
+              placeholder={creating ? 'Leave blank to auto-assign' : ''}
+            />
+            {!creating && current?.has_synthetic_id === 1 && (
+              <div className="-mt-2 text-xs text-gray-400">No real ID yet — enter the actual Opp/Lead No. to replace the placeholder.</div>
+            )}
             <Input label="Customer" value={draft.customer} onChange={setField('customer')} />
             <Input label="Enquiry description" value={draft.enquiry_description} onChange={setField('enquiry_description')} />
             <div className="grid grid-cols-2 gap-4">
               <Input label="Tentative value (Cr)" type="number" step="0.01" value={draft.tentative_value_cr} onChange={setField('tentative_value_cr')} />
               <Input label="Opportunity" value={draft.opportunity_multiplier} onChange={setField('opportunity_multiplier')} placeholder="e.g. 10X" />
               <Input label="Progress" type="number" value={draft.progress} onChange={setField('progress')} />
-              <Input label="Expected quarter" value={draft.expected_quarter} onChange={setField('expected_quarter')} placeholder="e.g. Q3" />
+              <Select label="Expected quarter" options={QUARTER_OPTIONS} value={draft.expected_quarter} onChange={setField('expected_quarter')} />
+              <Select label="Expected FY" options={FY_OPTIONS} value={draft.expected_fy} onChange={setField('expected_fy')} />
               <Input label="Timeline" type="date" value={draft.timeline} onChange={setField('timeline')} />
+              <Input
+                label="Quote due date"
+                type="date"
+                value={draft.quote_due_date}
+                onChange={setField('quote_due_date')}
+              />
               <Input
                 label="Proposal submitted"
                 type="date"
@@ -189,6 +237,31 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
               <Input label="Delivery team" value={draft.delivery_team} onChange={setField('delivery_team')} />
               <Input label="Sales team" value={draft.sales_team} onChange={setField('sales_team')} />
             </div>
+
+            {creating && (
+              <div className="pt-2 border-t border-gray-100 space-y-3">
+                <div>
+                  <div className="text-xs text-gray-500 uppercase tracking-wide mb-1">Status</div>
+                  <select
+                    value={createStatus}
+                    onChange={(e) => setCreateStatus(e.target.value)}
+                    className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm bg-white"
+                  >
+                    <option value="">Live (active pipeline)</option>
+                    <option value="lost">Lost</option>
+                    <option value="abandoned">Abandoned</option>
+                    <option value="won">Won</option>
+                  </select>
+                </div>
+                {createStatus && (
+                  <Input
+                    label={`Reason / notes (${OUTCOME_LABELS[createStatus]})`}
+                    value={createReason}
+                    onChange={(e) => setCreateReason(e.target.value)}
+                  />
+                )}
+              </div>
+            )}
 
             <div className="flex gap-2 pt-2">
               <button
@@ -220,7 +293,7 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
               <Field label="Opportunity">{o.opportunity_multiplier ?? '—'}</Field>
               <Field label="Tentative value">{formatCr(o.tentative_value_cr)}</Field>
               <Field label="Progress">{o.progress ?? '—'}</Field>
-              <Field label="Expected">{o.expected_quarter ?? '—'}</Field>
+              <Field label="Expected">{expectedLabel(o.expected_quarter, o.expected_fy)}</Field>
               <Field label="Timeline">
                 <TimelineBadge
                   timeline={o.timeline}
@@ -229,7 +302,9 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
                   daysOverdue={o.days_overdue}
                 />
               </Field>
-              <Field label="Proposal submitted">{o.proposal_submitted_date ?? '—'}</Field>
+              <Field label="Quote"><QuoteBadge opportunity={o} /></Field>
+              <Field label="Quote due date">{o.quote_due_date ? formatDate(o.quote_due_date) : '—'}</Field>
+              <Field label="Proposal submitted">{o.proposal_submitted_date ? formatDate(o.proposal_submitted_date) : '—'}</Field>
             </div>
 
             <div className="mt-4">
@@ -252,14 +327,30 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
               >
                 Edit
               </button>
-              {!markingLost && (
-                <button
-                  type="button"
-                  onClick={() => setMarkingLost(true)}
-                  className="text-sm px-3 py-1.5 rounded border border-red-300 text-red-700 hover:bg-red-50"
-                >
-                  Mark as Lost
-                </button>
+              {!markingOutcome && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMarkingOutcome('lost')}
+                    className="text-sm px-3 py-1.5 rounded border border-red-300 text-red-700 hover:bg-red-50"
+                  >
+                    Mark as Lost
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarkingOutcome('abandoned')}
+                    className="text-sm px-3 py-1.5 rounded border border-amber-300 text-amber-700 hover:bg-amber-50"
+                  >
+                    Mark as Abandoned
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMarkingOutcome('won')}
+                    className="text-sm px-3 py-1.5 rounded border border-green-300 text-green-700 hover:bg-green-50"
+                  >
+                    Mark as Won
+                  </button>
+                </>
               )}
               {!o.proposal_submitted_date && !markingProposalSubmitted && (
                 <button
@@ -295,27 +386,30 @@ export default function OpportunityDrawer({ opportunity, creating, onClose, onSa
               </div>
             )}
 
-            {markingLost && (
-              <div className="mt-3 p-3 bg-red-50 rounded border border-red-100">
+            {markingOutcome && (
+              <div className="mt-3 p-3 bg-gray-50 rounded border border-gray-200">
+                <div className="text-sm text-gray-700 mb-2">
+                  Mark this opportunity as <span className="font-medium">{OUTCOME_LABELS[markingOutcome]}</span> and move it to the {OUTCOME_LABELS[markingOutcome]} tab.
+                </div>
                 <textarea
-                  value={lostReason}
-                  onChange={(e) => setLostReason(e.target.value)}
-                  placeholder="Why was this lost?"
+                  value={outcomeReason}
+                  onChange={(e) => setOutcomeReason(e.target.value)}
+                  placeholder={`Reason / notes (optional)`}
                   rows={2}
                   className="w-full border border-gray-300 rounded px-2 py-1.5 text-sm"
                 />
                 <div className="flex gap-2 mt-2">
                   <button
                     type="button"
-                    onClick={handleMarkLost}
-                    disabled={saving || !lostReason.trim()}
-                    className="text-sm px-3 py-1.5 rounded bg-red-600 text-white disabled:opacity-40 hover:bg-red-700"
+                    onClick={handleMarkOutcome}
+                    disabled={saving}
+                    className="text-sm px-3 py-1.5 rounded bg-blue-600 text-white disabled:opacity-40 hover:bg-blue-700"
                   >
-                    {saving ? 'Saving…' : 'Confirm lost'}
+                    {saving ? 'Saving…' : `Confirm ${OUTCOME_LABELS[markingOutcome]}`}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setMarkingLost(false)}
+                    onClick={() => setMarkingOutcome(null)}
                     className="text-sm px-3 py-1.5 rounded border border-gray-300 hover:bg-gray-50"
                   >
                     Cancel

@@ -18,13 +18,16 @@ CREATE TABLE IF NOT EXISTS opportunities_snapshot (
   opportunity_multiplier TEXT,
   progress INTEGER,
   expected_quarter TEXT,
+  expected_fy TEXT,
   present_status TEXT,
   timeline TEXT,
   delivery_team TEXT,
   sales_team TEXT,
   is_lost INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT,
   lost_date TEXT,
   proposal_submitted_date TEXT,
+  quote_due_date TEXT,
   last_seen_at TEXT NOT NULL
 );
 
@@ -42,6 +45,7 @@ CREATE TABLE IF NOT EXISTS lost_snapshot (
   team_member_1 TEXT,
   team_member_2 TEXT,
   notes TEXT,
+  outcome_type TEXT NOT NULL DEFAULT 'lost',
   last_seen_at TEXT NOT NULL
 );
 
@@ -135,6 +139,10 @@ def init_db() -> None:
     try:
         conn.executescript(SCHEMA)
         _ensure_column(conn, "opportunities_snapshot", "proposal_submitted_date", "TEXT")
+        _ensure_column(conn, "opportunities_snapshot", "expected_fy", "TEXT")
+        _ensure_column(conn, "opportunities_snapshot", "quote_due_date", "TEXT")
+        _ensure_column(conn, "opportunities_snapshot", "outcome", "TEXT")
+        _ensure_column(conn, "lost_snapshot", "outcome_type", "TEXT NOT NULL DEFAULT 'lost'")
         conn.commit()
     finally:
         conn.close()
@@ -268,9 +276,9 @@ def insert_opportunity_manual(
         """
         INSERT INTO opportunities_snapshot
         (opp_lead_no, sl_no, has_synthetic_id, customer, enquiry_description, tentative_value_cr,
-         opportunity_multiplier, progress, expected_quarter, present_status, timeline, delivery_team,
-         sales_team, is_lost, lost_date, last_seen_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,?)
+         opportunity_multiplier, progress, expected_quarter, expected_fy, present_status, timeline,
+         delivery_team, sales_team, quote_due_date, is_lost, lost_date, last_seen_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,NULL,?)
         """,
         (
             opp_lead_no,
@@ -282,10 +290,12 @@ def insert_opportunity_manual(
             fields.get("opportunity_multiplier"),
             fields.get("progress"),
             fields.get("expected_quarter"),
+            fields.get("expected_fy"),
             fields.get("present_status"),
             fields.get("timeline"),
             fields.get("delivery_team"),
             fields.get("sales_team"),
+            fields.get("quote_due_date"),
             now_iso,
         ),
     )
@@ -301,21 +311,36 @@ def update_opportunity_fields(conn: sqlite3.Connection, opp_lead_no: str, fields
     )
 
 
+def rename_opportunity(conn: sqlite3.Connection, old_id: str, new_id: str, now_iso: str) -> None:
+    """Changes an opportunity's Opp/Lead No. (its primary key) and cascades the new id to every
+    table that references it by the old value, so history and alerts stay linked. Assigning a real
+    number also clears has_synthetic_id (the "no ID yet" Lead badge)."""
+    conn.execute(
+        "UPDATE opportunities_snapshot SET opp_lead_no = ?, has_synthetic_id = 0, last_seen_at = ? WHERE opp_lead_no = ?",
+        (new_id, now_iso, old_id),
+    )
+    conn.execute("UPDATE change_log SET opp_id = ? WHERE opp_id = ?", (new_id, old_id))
+    conn.execute("UPDATE alerts SET opp_id = ? WHERE opp_id = ?", (new_id, old_id))
+    conn.execute("UPDATE lost_snapshot SET opp_lead_no = ? WHERE opp_lead_no = ?", (new_id, old_id))
+
+
 def insert_lost_from_opportunity(
-    conn: sqlite3.Connection, opportunity_row: sqlite3.Row, lost_reason: str, now_iso: str
+    conn: sqlite3.Connection, opportunity_row: sqlite3.Row, lost_reason: str, now_iso: str,
+    outcome_type: str = "lost",
 ) -> None:
     """Maps a live opportunity's fields onto the (differently-shaped) lost_snapshot table when
-    the user marks it lost from the dashboard - lost_snapshot otherwise only gets rows imported
-    straight from a Lost tab, which manual mark-lost never had until now."""
+    the user marks it lost/abandoned/won from the dashboard - lost_snapshot is the shared bucket
+    for all terminal outcomes, discriminated by outcome_type."""
     conn.execute(
         """
         INSERT INTO lost_snapshot
         (opp_lead_no, sl_no, has_synthetic_id, customer, description, tentative_value_cr,
          opportunity_multiplier, expected_quarter, lost_reason, date_lost, team_member_1, team_member_2,
-         notes, last_seen_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         notes, outcome_type, last_seen_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(opp_lead_no) DO UPDATE SET
-          lost_reason=excluded.lost_reason, date_lost=excluded.date_lost, last_seen_at=excluded.last_seen_at
+          lost_reason=excluded.lost_reason, date_lost=excluded.date_lost,
+          outcome_type=excluded.outcome_type, last_seen_at=excluded.last_seen_at
         """,
         (
             opportunity_row["opp_lead_no"],
@@ -331,6 +356,7 @@ def insert_lost_from_opportunity(
             opportunity_row["delivery_team"],
             opportunity_row["sales_team"],
             None,
+            outcome_type,
             now_iso,
         ),
     )
@@ -338,6 +364,18 @@ def insert_lost_from_opportunity(
 
 def get_lost(conn: sqlite3.Connection, opp_lead_no: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM lost_snapshot WHERE opp_lead_no = ?", (opp_lead_no,)).fetchone()
+
+
+def rename_lost(conn: sqlite3.Connection, old_id: str, new_id: str, now_iso: str) -> None:
+    """Changes a lost record's Opp/Lead No. and cascades it to the paired live row (if this was
+    marked lost from the pipeline), its history, and any alerts - so nothing is orphaned."""
+    conn.execute(
+        "UPDATE lost_snapshot SET opp_lead_no = ?, has_synthetic_id = 0, last_seen_at = ? WHERE opp_lead_no = ?",
+        (new_id, now_iso, old_id),
+    )
+    conn.execute("UPDATE opportunities_snapshot SET opp_lead_no = ? WHERE opp_lead_no = ?", (new_id, old_id))
+    conn.execute("UPDATE change_log SET opp_id = ? WHERE opp_id = ?", (new_id, old_id))
+    conn.execute("UPDATE alerts SET opp_id = ? WHERE opp_id = ?", (new_id, old_id))
 
 
 def insert_lost_manual(
@@ -348,8 +386,8 @@ def insert_lost_manual(
         INSERT INTO lost_snapshot
         (opp_lead_no, sl_no, has_synthetic_id, customer, description, tentative_value_cr,
          opportunity_multiplier, expected_quarter, lost_reason, date_lost, team_member_1, team_member_2,
-         notes, last_seen_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         notes, outcome_type, last_seen_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
             opp_lead_no,
@@ -365,6 +403,7 @@ def insert_lost_manual(
             fields.get("team_member_1"),
             fields.get("team_member_2"),
             fields.get("notes"),
+            fields.get("outcome_type") or "lost",
             now_iso,
         ),
     )
@@ -443,14 +482,16 @@ def insert_change_log(
     )
 
 
-def mark_opportunity_lost(conn: sqlite3.Connection, opp_lead_no: str, now_iso: str) -> None:
+def mark_opportunity_outcome(conn: sqlite3.Connection, opp_lead_no: str, outcome: str, now_iso: str) -> None:
+    """Moves a live opportunity to a terminal outcome ('lost' | 'abandoned' | 'won'): drops it out
+    of the live pipeline (is_lost=1) and records which bucket it went to."""
     conn.execute(
         """
         UPDATE opportunities_snapshot
-        SET is_lost = 1, lost_date = COALESCE(lost_date, ?)
+        SET is_lost = 1, outcome = ?, lost_date = COALESCE(lost_date, ?)
         WHERE opp_lead_no = ?
         """,
-        (now_iso, opp_lead_no),
+        (outcome, now_iso, opp_lead_no),
     )
 
 

@@ -8,23 +8,19 @@ import LostOpportunities from './pages/LostOpportunities'
 import ProposalsSubmitted from './pages/ProposalsSubmitted'
 
 const TABS = [
-  { key: 'live', label: 'Live Opportunities' },
-  { key: 'lost', label: 'Lost/Abandoned' },
-  { key: 'proposals', label: 'Proposals Submitted' },
-  { key: 'interbu', label: 'Inter BU' },
+  { key: 'live', label: 'Live Opportunities', Component: LiveOpportunities },
+  { key: 'lost', label: 'Lost', Component: LostOpportunities, props: { outcome: 'lost' } },
+  { key: 'abandoned', label: 'Abandoned', Component: LostOpportunities, props: { outcome: 'abandoned' } },
+  { key: 'won', label: 'Won', Component: LostOpportunities, props: { outcome: 'won' } },
+  { key: 'proposals', label: 'Proposals Submitted', Component: ProposalsSubmitted },
+  { key: 'interbu', label: 'Inter BU', Component: InterBU },
 ]
-
-const PAGES = {
-  live: LiveOpportunities,
-  lost: LostOpportunities,
-  proposals: ProposalsSubmitted,
-  interbu: InterBU,
-}
 
 function App() {
   const [tab, setTab] = useState('live')
   const { status, user, onLoginSuccess, logout } = useAuth()
-  const Page = PAGES[tab]
+  const active = TABS.find((t) => t.key === tab)
+  const Page = active.Component
 
   if (status === 'loading') {
     return <div className="min-h-screen bg-gray-50" />
@@ -64,7 +60,7 @@ function App() {
         </nav>
       </div>
 
-      <Page />
+      <Page key={tab} {...(active.props ?? {})} />
     </div>
   )
 }

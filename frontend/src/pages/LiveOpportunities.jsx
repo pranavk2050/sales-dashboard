@@ -16,6 +16,7 @@ export default function LiveOpportunities() {
   const [filters, setFilters] = useState(DEFAULT_FILTERS)
   const [selected, setSelected] = useState(null)
   const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState(false)
 
   // Unfiltered live set drives KPIs and charts; the table respects the active filters.
   const all = useOpportunities(useMemo(() => ({}), []))
@@ -29,6 +30,17 @@ export default function LiveOpportunities() {
   const closeDrawer = () => {
     setSelected(null)
     setCreating(false)
+    setEditing(false)
+  }
+
+  const openView = (o) => {
+    setEditing(false)
+    setSelected(o)
+  }
+
+  const openEdit = (o) => {
+    setEditing(true)
+    setSelected(o)
   }
 
   return (
@@ -53,8 +65,9 @@ export default function LiveOpportunities() {
 
       <RecentChangesFeed />
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <ValueByCustomerChart opportunities={all.data} />
+      <ValueByCustomerChart opportunities={all.data} />
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <QuarterCountChart opportunities={all.data} />
         <MultiplierDonutChart opportunities={all.data} />
       </div>
@@ -67,7 +80,8 @@ export default function LiveOpportunities() {
         <OpportunitiesTable
           opportunities={filtered.data}
           loading={filtered.loading}
-          onRowClick={setSelected}
+          onRowClick={openView}
+          onEditClick={openEdit}
         />
       )}
 
@@ -75,6 +89,7 @@ export default function LiveOpportunities() {
         <OpportunityDrawer
           opportunity={selected}
           creating={creating}
+          initialEditing={editing}
           onClose={closeDrawer}
           onSaved={handleSaved}
         />

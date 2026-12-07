@@ -3,15 +3,15 @@ import OppLeadId from './OppLeadId'
 
 const COLUMNS = [
   'Opp/Lead No.', 'Customer', 'Description', 'Value (Cr)', 'Opportunity', 'Quarter',
-  'Lost reason', 'Date lost', 'Team',
+  'Reason/Notes', 'Date', 'Team',
 ]
 
-export default function LostOpportunitiesTable({ opportunities, loading, onRowClick }) {
+export default function LostOpportunitiesTable({ opportunities, loading, onRowClick, emptyText = 'No records.' }) {
   if (loading) {
     return <div className="text-sm text-gray-500 py-8 text-center">Loading…</div>
   }
   if (opportunities.length === 0) {
-    return <div className="text-sm text-gray-500 py-8 text-center">No lost opportunities recorded.</div>
+    return <div className="text-sm text-gray-500 py-8 text-center">{emptyText}</div>
   }
 
   return (

@@ -13,11 +13,13 @@ TRACKED_FIELDS = [
     "opportunity_multiplier",
     "progress",
     "expected_quarter",
+    "expected_fy",
     "present_status",
     "timeline",
     "delivery_team",
     "sales_team",
     "proposal_submitted_date",
+    "quote_due_date",
 ]
 
 LOST_TRACKED_FIELDS = [

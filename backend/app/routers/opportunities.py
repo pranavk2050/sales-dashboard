@@ -13,10 +13,13 @@ from ..db import (
     insert_change_log,
     insert_lost_from_opportunity,
     insert_opportunity_manual,
-    mark_opportunity_lost,
+    mark_opportunity_outcome,
     mark_opportunity_proposal_submitted,
+    rename_opportunity,
     update_opportunity_fields,
 )
+
+OUTCOMES = ("lost", "abandoned", "won")
 
 router = APIRouter()
 
@@ -94,27 +97,36 @@ class OpportunityFields(BaseModel):
     opportunity_multiplier: Optional[str] = None
     progress: Optional[int] = None
     expected_quarter: Optional[str] = None
+    expected_fy: Optional[str] = None
     present_status: Optional[str] = None
     timeline: Optional[date] = None
     delivery_team: Optional[str] = None
     sales_team: Optional[str] = None
     proposal_submitted_date: Optional[date] = None
+    quote_due_date: Optional[date] = None
 
 
 class OpportunityCreate(OpportunityFields):
     opp_lead_no: Optional[str] = None
+    outcome: Optional[str] = None       # None = live; else lost | abandoned | won
+    outcome_reason: Optional[str] = None
 
 
 class OpportunityUpdate(OpportunityFields):
     pass
 
 
-class MarkLostBody(BaseModel):
-    lost_reason: str
+class MarkOutcomeBody(BaseModel):
+    outcome: str
+    reason: Optional[str] = None
+
+
+class RenameBody(BaseModel):
+    new_opp_lead_no: str
 
 
 def _stringify_dates(fields: dict) -> dict:
-    for key in ("timeline", "proposal_submitted_date"):
+    for key in ("timeline", "proposal_submitted_date", "quote_due_date"):
         if key in fields and fields[key] is not None:
             fields[key] = fields[key].isoformat()
     return fields
@@ -123,7 +135,10 @@ def _stringify_dates(fields: dict) -> dict:
 @router.post("/api/opportunities", status_code=201)
 def create_opportunity(body: OpportunityCreate, current_user: CurrentUser = Depends(get_current_user)):
     now_iso = datetime.now(timezone.utc).isoformat()
-    fields = _stringify_dates(body.model_dump(exclude={"opp_lead_no"}))
+    outcome = body.outcome
+    if outcome is not None and outcome not in OUTCOMES:
+        raise HTTPException(status_code=400, detail=f"Invalid outcome '{outcome}'")
+    fields = _stringify_dates(body.model_dump(exclude={"opp_lead_no", "outcome", "outcome_reason"}))
 
     conn = get_connection()
     try:
@@ -136,6 +151,15 @@ def create_opportunity(body: OpportunityCreate, current_user: CurrentUser = Depe
 
         insert_opportunity_manual(conn, opp_id, has_synthetic_id, fields, now_iso)
         log_opportunity_changes(conn, opp_id, None, fields, now_iso, current_user.display_name)
+
+        # Created directly into a terminal bucket (Lost/Abandoned/Won) from the Add form.
+        if outcome is not None:
+            mark_opportunity_outcome(conn, opp_id, outcome, now_iso)
+            insert_lost_from_opportunity(
+                conn, get_opportunity(conn, opp_id), body.outcome_reason or "", now_iso, outcome_type=outcome
+            )
+            insert_change_log(conn, opp_id, f"marked_{outcome}", "live", outcome, now_iso, current_user.display_name)
+
         conn.commit()
         row = get_opportunity(conn, opp_id)
     finally:
@@ -162,17 +186,44 @@ def update_opportunity(opp_id: str, body: OpportunityUpdate, current_user: Curre
     return dict(row)
 
 
-@router.post("/api/opportunities/{opp_id}/mark-lost")
-def mark_lost(opp_id: str, body: MarkLostBody, current_user: CurrentUser = Depends(get_current_user)):
+@router.post("/api/opportunities/{opp_id}/rename")
+def rename_opportunity_endpoint(opp_id: str, body: RenameBody, current_user: CurrentUser = Depends(get_current_user)):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_id = body.new_opp_lead_no.strip()
+    if not new_id:
+        raise HTTPException(status_code=400, detail="Opp/Lead No. cannot be blank")
+
+    conn = get_connection()
+    try:
+        old_row = get_opportunity(conn, opp_id)
+        if old_row is None:
+            raise HTTPException(status_code=404, detail="Opportunity not found")
+        if new_id != opp_id and get_opportunity(conn, new_id) is not None:
+            raise HTTPException(status_code=409, detail=f"Opp/Lead No. '{new_id}' already exists")
+
+        if new_id != opp_id:
+            rename_opportunity(conn, opp_id, new_id, now_iso)
+            insert_change_log(conn, new_id, "opp_lead_no", opp_id, new_id, now_iso, current_user.display_name)
+            conn.commit()
+        row = get_opportunity(conn, new_id)
+    finally:
+        conn.close()
+    return dict(row)
+
+
+@router.post("/api/opportunities/{opp_id}/mark-outcome")
+def mark_outcome(opp_id: str, body: MarkOutcomeBody, current_user: CurrentUser = Depends(get_current_user)):
+    if body.outcome not in OUTCOMES:
+        raise HTTPException(status_code=400, detail=f"Invalid outcome '{body.outcome}'")
     now_iso = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     try:
         row = get_opportunity(conn, opp_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Opportunity not found")
-        mark_opportunity_lost(conn, opp_id, now_iso)
-        insert_lost_from_opportunity(conn, row, body.lost_reason, now_iso)
-        insert_change_log(conn, opp_id, "marked_lost", "live", "lost", now_iso, current_user.display_name)
+        mark_opportunity_outcome(conn, opp_id, body.outcome, now_iso)
+        insert_lost_from_opportunity(conn, row, body.reason or "", now_iso, outcome_type=body.outcome)
+        insert_change_log(conn, opp_id, f"marked_{body.outcome}", "live", body.outcome, now_iso, current_user.display_name)
         conn.commit()
     finally:
         conn.close()

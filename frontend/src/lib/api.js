@@ -21,9 +21,10 @@ export async function fetchRecentChanges(limit = 20) {
   return res.json()
 }
 
-export async function fetchLostOpportunities() {
-  const res = await apiFetch('/api/lost')
-  if (!res.ok) throw new Error('Failed to fetch lost opportunities')
+export async function fetchLostOpportunities(outcome) {
+  const qs = outcome ? `?outcome=${encodeURIComponent(outcome)}` : ''
+  const res = await apiFetch(`/api/lost${qs}`)
+  if (!res.ok) throw new Error('Failed to fetch records')
   return res.json()
 }
 
@@ -99,13 +100,23 @@ export async function updateOpportunity(oppId, payload) {
   return res.json()
 }
 
-export async function markOpportunityLost(oppId, payload) {
-  const res = await apiFetch(`/api/opportunities/${encodeURIComponent(oppId)}/mark-lost`, {
+export async function renameOpportunity(oppId, newOppLeadNo) {
+  const res = await apiFetch(`/api/opportunities/${encodeURIComponent(oppId)}/rename`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ new_opp_lead_no: newOppLeadNo }),
   })
-  if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || 'Failed to mark opportunity lost')
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || 'Failed to change Opp/Lead No.')
+  return res.json()
+}
+
+export async function markOpportunityOutcome(oppId, { outcome, reason }) {
+  const res = await apiFetch(`/api/opportunities/${encodeURIComponent(oppId)}/mark-outcome`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ outcome, reason }),
+  })
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || 'Failed to update outcome')
   return res.json()
 }
 
@@ -136,6 +147,16 @@ export async function updateLostRecord(oppId, payload) {
     body: JSON.stringify(payload),
   })
   if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || 'Failed to update lost record')
+  return res.json()
+}
+
+export async function renameLostRecord(oppId, newOppLeadNo) {
+  const res = await apiFetch(`/api/lost/${encodeURIComponent(oppId)}/rename`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ new_opp_lead_no: newOppLeadNo }),
+  })
+  if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || 'Failed to change Opp/Lead No.')
   return res.json()
 }
 

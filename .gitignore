@@ -6,3 +6,9 @@ frontend/node_modules/
 frontend/dist/
 Opportunity and lead tracker sheet_Digital.xlsx
 *.mp4
+
+# Local production DB copies, Litestream backups, and credential notes — never commit
+*.db
+restore/
+bzsnapshot_*.zip
+back.txt

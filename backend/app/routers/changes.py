@@ -6,7 +6,15 @@ from pydantic import BaseModel
 
 from ..auth import CurrentUser, get_current_user
 from ..change_tracking import LOST_TRACKED_FIELDS, generate_manual_key, log_field_changes
-from ..db import get_connection, get_lost, insert_lost_manual, update_lost_fields
+from ..db import (
+    get_connection,
+    get_lost,
+    get_opportunity,
+    insert_change_log,
+    insert_lost_manual,
+    rename_lost,
+    update_lost_fields,
+)
 
 router = APIRouter()
 
@@ -47,10 +55,15 @@ def recent_changes(limit: int = Query(20, ge=1, le=200)):
 
 
 @router.get("/api/lost")
-def list_lost():
+def list_lost(outcome: Optional[str] = None):
     conn = get_connection()
     try:
-        rows = conn.execute("SELECT * FROM lost_snapshot ORDER BY date_lost DESC").fetchall()
+        if outcome:
+            rows = conn.execute(
+                "SELECT * FROM lost_snapshot WHERE outcome_type = ? ORDER BY date_lost DESC", (outcome,)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM lost_snapshot ORDER BY date_lost DESC").fetchall()
     finally:
         conn.close()
     return [dict(r) for r in rows]
@@ -72,10 +85,15 @@ class LostFields(BaseModel):
 
 class LostCreate(LostFields):
     opp_lead_no: Optional[str] = None
+    outcome_type: Optional[str] = None  # lost | abandoned | won; defaults to 'lost'
 
 
 class LostUpdate(LostFields):
     pass
+
+
+class LostRenameBody(BaseModel):
+    new_opp_lead_no: str
 
 
 def _stringify_date_lost(fields: dict) -> dict:
@@ -87,6 +105,8 @@ def _stringify_date_lost(fields: dict) -> dict:
 @router.post("/api/lost", status_code=201)
 def create_lost(body: LostCreate, current_user: CurrentUser = Depends(get_current_user)):
     now_iso = datetime.now(timezone.utc).isoformat()
+    if body.outcome_type is not None and body.outcome_type not in ("lost", "abandoned", "won"):
+        raise HTTPException(status_code=400, detail=f"Invalid outcome_type '{body.outcome_type}'")
     fields = _stringify_date_lost(body.model_dump(exclude={"opp_lead_no"}))
 
     conn = get_connection()
@@ -102,6 +122,30 @@ def create_lost(body: LostCreate, current_user: CurrentUser = Depends(get_curren
         log_field_changes(conn, opp_id, None, fields, LOST_TRACKED_FIELDS, now_iso, current_user.display_name)
         conn.commit()
         row = get_lost(conn, opp_id)
+    finally:
+        conn.close()
+    return dict(row)
+
+
+@router.post("/api/lost/{opp_id}/rename")
+def rename_lost_endpoint(opp_id: str, body: LostRenameBody, current_user: CurrentUser = Depends(get_current_user)):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_id = body.new_opp_lead_no.strip()
+    if not new_id:
+        raise HTTPException(status_code=400, detail="Opp/Lead No. cannot be blank")
+
+    conn = get_connection()
+    try:
+        if get_lost(conn, opp_id) is None:
+            raise HTTPException(status_code=404, detail="Lost record not found")
+        if new_id != opp_id and (get_lost(conn, new_id) is not None or get_opportunity(conn, new_id) is not None):
+            raise HTTPException(status_code=409, detail=f"Opp/Lead No. '{new_id}' already exists")
+
+        if new_id != opp_id:
+            rename_lost(conn, opp_id, new_id, now_iso)
+            insert_change_log(conn, new_id, "opp_lead_no", opp_id, new_id, now_iso, current_user.display_name)
+            conn.commit()
+        row = get_lost(conn, new_id)
     finally:
         conn.close()
     return dict(row)

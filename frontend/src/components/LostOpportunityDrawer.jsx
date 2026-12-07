@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { createLostRecord, updateLostRecord } from '../lib/api'
+import { createLostRecord, renameLostRecord, updateLostRecord } from '../lib/api'
 import { formatCr, formatDate } from '../lib/format'
 import OppLeadId from './OppLeadId'
 
@@ -52,7 +52,9 @@ function draftToPayload(draft) {
   }
 }
 
-export default function LostOpportunityDrawer({ record, creating, onClose, onSaved }) {
+const ADD_LABEL = { lost: 'Add lost record', abandoned: 'Add abandoned record', won: 'Add won record' }
+
+export default function LostOpportunityDrawer({ record, creating, outcome = 'lost', onClose, onSaved }) {
   const isOpen = creating || !!record
   const [current, setCurrent] = useState(creating ? null : record)
   const [isEditing, setIsEditing] = useState(!!creating)
@@ -78,12 +80,20 @@ export default function LostOpportunityDrawer({ record, creating, onClose, onSav
       if (creating) {
         await createLostRecord({
           opp_lead_no: draft.opp_lead_no || undefined,
+          outcome_type: outcome,
           ...draftToPayload(draft),
         })
         onSaved()
         onClose()
       } else {
-        const updated = await updateLostRecord(current.opp_lead_no, draftToPayload(draft))
+        // If the Opp/Lead No. was changed, rename (cascades the key) before patching other fields.
+        let targetId = current.opp_lead_no
+        const newId = draft.opp_lead_no.trim()
+        if (newId && newId !== current.opp_lead_no) {
+          await renameLostRecord(current.opp_lead_no, newId)
+          targetId = newId
+        }
+        const updated = await updateLostRecord(targetId, draftToPayload(draft))
         setCurrent(updated)
         setDraft(toDraft(updated))
         setIsEditing(false)
@@ -110,7 +120,7 @@ export default function LostOpportunityDrawer({ record, creating, onClose, onSav
               </div>
             )}
             <h2 className="text-lg font-semibold text-gray-900">
-              {creating ? 'Add lost record' : (o.customer ?? '—')}
+              {creating ? (ADD_LABEL[outcome] ?? 'Add record') : (o.customer ?? '—')}
             </h2>
           </div>
           <button
@@ -127,7 +137,15 @@ export default function LostOpportunityDrawer({ record, creating, onClose, onSav
 
         {isEditing ? (
           <div className="space-y-4">
-            {creating && <Input label="Opp/Lead No. (optional)" value={draft.opp_lead_no} onChange={setField('opp_lead_no')} placeholder="Leave blank to auto-assign" />}
+            <Input
+              label={creating ? 'Opp/Lead No. (optional)' : 'Opp/Lead No.'}
+              value={draft.opp_lead_no}
+              onChange={setField('opp_lead_no')}
+              placeholder={creating ? 'Leave blank to auto-assign' : ''}
+            />
+            {!creating && current?.has_synthetic_id === 1 && (
+              <div className="-mt-2 text-xs text-gray-400">No real ID yet — enter the actual Opp/Lead No. to replace the placeholder.</div>
+            )}
             <Input label="Customer" value={draft.customer} onChange={setField('customer')} />
             <Input label="Description" value={draft.description} onChange={setField('description')} />
             <div className="grid grid-cols-2 gap-4">
